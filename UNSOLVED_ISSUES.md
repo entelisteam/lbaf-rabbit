@@ -1,7 +1,6 @@
 # Rabbit.php: что улучшить
 
 ## Баги
-- [ ] **При пропущенном heartbeat старое соединение не закрывается.** `_getChannel()` и `ping()` создают новое через `_getConnection(true)`, старое остаётся висеть. Плюс взаимная рекурсия `ping()` ↔ `_getConnection()` (уже отмечена `@todo`).
 
 ## Надёжность
 - [ ] **`pushToQueue`/`pushToExchange` возвращают `true` без гарантии доставки.** `basic_publish` без publisher confirms (`confirm_select` + `wait_for_pending_acks`) не знает, принял ли брокер сообщение. Для отправки задач это главный источник потерь.

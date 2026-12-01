@@ -499,65 +499,71 @@ class Rabbit
     }
 
     /**
-     * @throws AMQPIOException
+     * Проверяет соединение: подключается, если его еще нет, и переподключается при пропущенном heartbeat
+     * @throws Exception не удалось подключиться
      */
-    private function _getConnection($forceReconnect = false): AMQPStreamConnection
-    {
-        if (empty($this->connection) || $forceReconnect) {
-            for ($try = 1; $try <= self::CONNECT_TRY_COUNT; $try++) {
-                try {
-                    $this->connection = new AMQPStreamConnection(
-                        $this->config->host,
-                        $this->config->port,
-                        $this->config->user,
-                        $this->config->password,
-                        $this->config->vhost ?? '/',
-                        false,
-                        'AMQPLAIN',
-                        null,
-                        'en_US',
-                        3.0,
-                        self::HEARTBEAT * 3,
-                        null,
-                        false,
-                        self::HEARTBEAT
-                    );
-
-                    // no connection
-                    if (empty($this->connection)) {
-                        throw new Exception('try #' . $try . ' failed', 255);
-                    }
-
-                    // connection established
-                    break;
-                } catch (Exception $connection_exception) {
-                    // retry after 0.5s
-                    usleep(500000);
-                }
-            }
-
-            if (empty($this->connection)) {
-                throw new Exception('rabbitmq connection failed');
-            }
-        } else {
-            $this->ping();
-        }
-
-        return $this->connection;
-    }
-
-    //@todo тут прослеживается рекурсия
     public function ping()
     {
         if ($this->connection === null) {
-            $this->_getConnection();
+            $this->_connect();
             return;
         }
 
         try {
             $this->connection->checkHeartBeat();
         } catch (AMQPHeartbeatMissedException $e) {
-            $this->_getConnection(true);
+            // соединение мертвое: закрываем (close ждет ответа не дольше connection_timeout),
+            // канал принадлежит ему же - тоже сбрасываем
+            try {
+                $this->connection->close();
+            } catch (Throwable) {
+                // сокет уже закрыт
+            }
+            $this->connection = null;
+            $this->channel = null;
+            $this->_connect();
+        }
+    }
+
+    /**
+     * @throws Exception не удалось подключиться
+     */
+    private function _connect(): void
+    {
+        for ($try = 1; $try <= self::CONNECT_TRY_COUNT; $try++) {
+            try {
+                $this->connection = new AMQPStreamConnection(
+                    $this->config->host,
+                    $this->config->port,
+                    $this->config->user,
+                    $this->config->password,
+                    $this->config->vhost ?? '/',
+                    false,
+                    'AMQPLAIN',
+                    null,
+                    'en_US',
+                    3.0,
+                    self::HEARTBEAT * 3,
+                    null,
+                    false,
+                    self::HEARTBEAT
+                );
+
+                // no connection
+                if (empty($this->connection)) {
+                    throw new Exception('try #' . $try . ' failed', 255);
+                }
+
+                // connection established
+                break;
+            } catch (Exception $connection_exception) {
+                // retry after 0.5s
+                usleep(500000);
+            }
+        }
+
+        if (empty($this->connection)) {
+            throw new Exception('rabbitmq connection failed');
         }
     }
 
@@ -566,17 +572,14 @@ class Rabbit
      */
     private function _getChannel()
     {
+        // подключаемся или переподключаемся при пропущенном heartbeat (канал при этом сбрасывается)
+        $this->ping();
+
         // канал закрывается брокером при канальной ошибке (404, 406 и т.п.) - открываем новый
         if (empty($this->channel) || !$this->channel->is_open()) {
-            $this->channel = $this->_getConnection()->channel();
+            $this->channel = $this->connection->channel();
             if (empty($this->channel)) {
                 throw new Exception('rabbitmq channel failed');
-            }
-        } else {
-            try {
-                $this->connection->checkHeartBeat();
-            } catch (AMQPHeartbeatMissedException $e) {
-                $this->channel = $this->_getConnection(true)->channel();
             }
         }
 

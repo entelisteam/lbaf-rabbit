@@ -4,8 +4,13 @@ declare(strict_types=1);
 
 namespace EntelisTeam\Lbaf\Rabbit\Tests\Integration;
 
+use EntelisTeam\Lbaf\Rabbit\Rabbit;
 use EntelisTeam\Lbaf\Rabbit\RabbitWorkerOptions;
+use PhpAmqpLib\Channel\AMQPChannel;
+use PhpAmqpLib\Connection\AMQPStreamConnection;
+use PhpAmqpLib\Exception\AMQPHeartbeatMissedException;
 use PhpAmqpLib\Exception\AMQPProtocolChannelException;
+use ReflectionProperty;
 
 final class RabbitTest extends RabbitIntegrationTestCase
 {
@@ -106,5 +111,63 @@ final class RabbitTest extends RabbitIntegrationTestCase
         $this->expectException(AMQPProtocolChannelException::class);
         $this->expectExceptionMessage('PRECONDITION_FAILED');
         $rabbit->startWorker($this->queueName(), fn() => null, new RabbitWorkerOptions(exchange: $exchange, topics: ['order.*']));
+    }
+
+    /**
+     * Пропущенный heartbeat при ping(): старое соединение закрывается, работа продолжается на новом
+     */
+    public function testPingReplacesConnectionWithMissedHeartbeat(): void
+    {
+        $rabbit = $this->rabbit();
+        $stale = $this->staleConnection();
+        $stale->expects(self::once())->method('close');
+        (new ReflectionProperty(Rabbit::class, 'connection'))->setValue($rabbit, $stale);
+        (new ReflectionProperty(Rabbit::class, 'channel'))->setValue($rabbit, $this->staleChannel());
+
+        $rabbit->ping();
+
+        $this->assertRabbitWorks($rabbit);
+    }
+
+    /**
+     * Пропущенный heartbeat при получении канала: старое соединение закрывается,
+     * канал старого соединения не используется
+     */
+    public function testChannelIsReopenedOnNewConnectionAfterMissedHeartbeat(): void
+    {
+        $rabbit = $this->rabbit();
+        $stale = $this->staleConnection();
+        $stale->expects(self::once())->method('close');
+        (new ReflectionProperty(Rabbit::class, 'connection'))->setValue($rabbit, $stale);
+        (new ReflectionProperty(Rabbit::class, 'channel'))->setValue($rabbit, $this->staleChannel());
+
+        $this->assertRabbitWorks($rabbit);
+    }
+
+    private function staleConnection(): AMQPStreamConnection
+    {
+        $stale = $this->createMock(AMQPStreamConnection::class);
+        $stale->method('checkHeartBeat')->willThrowException(new AMQPHeartbeatMissedException('Missed server heartbeat'));
+        return $stale;
+    }
+
+    /**
+     * Канал старого соединения: выглядит открытым, но использовать его нельзя
+     */
+    private function staleChannel(): AMQPChannel
+    {
+        $channel = $this->createMock(AMQPChannel::class);
+        $channel->method('is_open')->willReturn(true);
+        $channel->expects(self::never())->method('queue_declare');
+        $channel->expects(self::never())->method('basic_publish');
+        return $channel;
+    }
+
+    private function assertRabbitWorks(Rabbit $rabbit): void
+    {
+        $queue = $this->queueName();
+        self::assertNotFalse($rabbit->createQueue($queue));
+        self::assertTrue($rabbit->pushToQueue($queue, 'after reconnect'));
+        self::assertSame(1, $this->messageCount($queue));
     }
 }
