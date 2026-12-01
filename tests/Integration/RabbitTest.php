@@ -60,4 +60,18 @@ final class RabbitTest extends RabbitIntegrationTestCase
         }));
         self::assertSame([2], $seen);
     }
+
+    /**
+     * Daemon::ping() вызывают до первой операции - ping должен подключиться, а не падать на неинициализированном свойстве
+     */
+    public function testPingBeforeFirstOperationConnects(): void
+    {
+        $rabbit = $this->rabbit();
+        $rabbit->ping();
+
+        $queue = $this->queueName();
+        $rabbit->createQueue($queue);
+        self::assertTrue($rabbit->pushToQueue($queue, 'after ping'));
+        self::assertSame(1, $this->messageCount($queue));
+    }
 }

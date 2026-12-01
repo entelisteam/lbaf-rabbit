@@ -52,8 +52,8 @@ class Rabbit
      */
     private const TMP_QUEUE_RECREATE_TRY_COUNT = 100;
 
-    private ?AMQPStreamConnection $connection;
-    private ?AMQPChannel $channel;
+    private ?AMQPStreamConnection $connection = null;
+    private ?AMQPChannel $channel = null;
 
     private RabbitConfig $config;
 
@@ -548,6 +548,11 @@ class Rabbit
     //@todo тут прослеживается рекурсия
     public function ping()
     {
+        if ($this->connection === null) {
+            $this->_getConnection();
+            return;
+        }
+
         try {
             $this->connection->checkHeartBeat();
         } catch (AMQPHeartbeatMissedException $e) {
