@@ -40,6 +40,10 @@
   },
   "scripts": {
     "test": "vendor/bin/phpunit --display-warnings",
+    "test:unit": "vendor/bin/phpunit --testsuite=unit --display-warnings",
+    "test:integration": "vendor/bin/phpunit --testsuite=integration --display-warnings",
+    "rabbit:up": "docker container inspect lbaf-rabbit-test > /dev/null 2>&1 || docker run -d --rm --name lbaf-rabbit-test -p 45672:5672 rabbitmq:3-alpine",
+    "rabbit:down": "docker stop lbaf-rabbit-test > /dev/null 2>&1 || true",
     "rector:check": "vendor/bin/rector process --dry-run",
     "rector:fix": "vendor/bin/rector process",
     "post-update-cmd": "test ! -f vendor/bin/rector || vendor/bin/rector process"
