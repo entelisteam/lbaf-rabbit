@@ -245,14 +245,18 @@ class Rabbit
     }
 
     /**
-     * Переотправляет сообщение в конец очереди посредством подтверждения и повторной отправки
+     * Переотправляет сообщение в конец очереди: отправляет копию, затем подтверждает оригинал.
+     * Если копию отправить не удалось, оригинал возвращается в начало очереди, чтобы не потерять сообщение.
      * @param AMQPMessage $msg объект от Rabbit
      * @param string $queue очередь, в которую переотправляется сообщение
      */
     public function requeue(AMQPMessage $msg, string $queue): void
     {
-        $this->confirm($msg);
-        $this->pushToQueue($queue, $msg->getBody());
+        if ($this->pushToQueue($queue, $msg->getBody())) {
+            $this->confirm($msg);
+        } else {
+            $this->reject($msg, true);
+        }
     }
 
     /**
