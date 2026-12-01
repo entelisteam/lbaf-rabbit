@@ -81,14 +81,6 @@ class Daemon
                 //@todo добавить логирование успешной обработки события (не уверен что стоит, может очень замедлять все)
 
                 $result = $callback($json);
-
-
-                // Обработка отрицательного результата
-                if (!$result) {
-                    $rabbit->finalizeMessage($msg, $fail_mode, $queueName);
-                } else {
-                    $rabbit->confirm($msg);
-                }
             } catch (Throwable $throwable) {
                 //@todo не уверен что это надо. может быть завязаться как-то на CliController->error ?
                 error_log('Exception occurred when processed message: ' . $msg->getBody());
@@ -99,6 +91,14 @@ class Daemon
 
                 // Обработка возникших исключений
                 $rabbit->finalizeMessage($msg, $exception_mode, $queueName);
+                return;
+            }
+
+            // Вне try: исключение из finalizeMessage (MODE_DIE) не должно обрабатываться как ошибка обработчика
+            if (!$result) {
+                $rabbit->finalizeMessage($msg, $fail_mode, $queueName);
+            } else {
+                $rabbit->confirm($msg);
             }
         };
 

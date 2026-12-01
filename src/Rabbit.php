@@ -3,6 +3,7 @@
 namespace EntelisTeam\Lbaf\Rabbit;
 
 use Closure;
+use EntelisTeam\Lbaf\Rabbit\Exception\WorkerDieException;
 use Exception;
 use PhpAmqpLib\Channel\AMQPChannel;
 use PhpAmqpLib\Connection\AMQPStreamConnection;
@@ -261,6 +262,7 @@ class Rabbit
      * @param RabbitMessageActionEnum $action
      * @param string|null $requeueQueue
      * @return void
+     * @throws WorkerDieException в режиме MODE_DIE
      */
     function finalizeMessage(AMQPMessage $msg, RabbitMessageActionEnum $action, string $requeueQueue = null) {
         switch ($action) {
@@ -278,7 +280,7 @@ class Rabbit
 
             case RabbitMessageActionEnum::MODE_DIE:
                 $this->reject($msg, true);
-                die; //@todo fixme - это убивает весь процесс, а может быть ведь и __after какой-то
+                throw new WorkerDieException('Message returned to queue, worker stopped (MODE_DIE)');
         }
     }
 

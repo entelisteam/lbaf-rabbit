@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace EntelisTeam\Lbaf\Rabbit\Tests\Integration;
 
+use EntelisTeam\Lbaf\Rabbit\Exception\WorkerDieException;
 use EntelisTeam\Lbaf\Rabbit\RabbitMessageActionEnum;
 use RuntimeException;
 
@@ -124,5 +125,43 @@ final class DaemonTest extends RabbitIntegrationTestCase
 
         self::assertSame(2, $calls);
         self::assertSame(0, $this->messageCount($queue));
+    }
+
+    public function testFailModeDieStopsWorkerWithExceptionAndKeepsMessage(): void
+    {
+        $rabbit = $this->rabbit();
+        $queue = $this->queueName();
+        $rabbit->createQueue($queue);
+        $rabbit->pushToQueue($queue, json_encode(['id' => 1]));
+
+        $calls = 0;
+        try {
+            $this->daemon($rabbit, failMode: RabbitMessageActionEnum::MODE_DIE, exceptionMode: RabbitMessageActionEnum::MODE_CONFIRM)
+                ->processQueue($queue, function () use (&$calls) {
+                    $calls++;
+                    return false;
+                });
+            self::fail('WorkerDieException expected');
+        } catch (WorkerDieException) {
+        }
+
+        self::assertSame(1, $calls);
+        self::assertSame(1, $this->messageCount($queue));
+    }
+
+    public function testExceptionModeDieStopsWorkerWithExceptionAndKeepsMessage(): void
+    {
+        $rabbit = $this->rabbit();
+        $queue = $this->queueName();
+        $rabbit->createQueue($queue);
+        $rabbit->pushToQueue($queue, json_encode(['id' => 1]));
+
+        $this->expectException(WorkerDieException::class);
+        try {
+            $this->daemon($rabbit, exceptionMode: RabbitMessageActionEnum::MODE_DIE)
+                ->processQueue($queue, fn() => throw new RuntimeException('handler failed'));
+        } finally {
+            self::assertSame(1, $this->messageCount($queue));
+        }
     }
 }
