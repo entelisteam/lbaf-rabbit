@@ -288,6 +288,7 @@ class Rabbit
      * @param string $queue очередь
      * @param Closure $callback обработчик сообщений от rabbit (worker)
      * @param RabbitWorkerOptions $options
+     * @throws Throwable ошибка подключения или канала - воркер останавливается
      */
     public function startWorker(string $queue, Closure $callback, RabbitWorkerOptions $options): void
     {
@@ -359,8 +360,13 @@ class Rabbit
             }
             $this->_closeConnection();
         } catch (Throwable $throwable) {
-            error_log($throwable->getMessage() . ' in ' . $throwable->getFile() . ' line ' . $throwable->getLine());
-            error_log($throwable->getTraceAsString());
+            // ошибку отдаем наружу: демон должен упасть с ненулевым кодом, чтобы его перезапустили
+            try {
+                $this->_closeConnection();
+            } catch (Throwable) {
+                // соединение уже мертво
+            }
+            throw $throwable;
         }
     }
 
