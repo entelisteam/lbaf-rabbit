@@ -164,4 +164,25 @@ final class DaemonTest extends RabbitIntegrationTestCase
             self::assertSame(1, $this->messageCount($queue));
         }
     }
+
+    /**
+     * Временная очередь обменника: имя генерирует брокер, MODE_REQUEUE должен вернуть сообщение именно в нее
+     */
+    public function testFailModeRequeueWithTemporaryExchangeQueue(): void
+    {
+        $rabbit = $this->rabbit();
+        $exchange = $this->exchangeName();
+        $rabbit->createExchange($exchange);
+        $this->publishLater(1, $exchange, 'order.created', json_encode(['id' => 1]));
+        $this->stopWorkerAfter($rabbit, 5);
+
+        $seen = [];
+        $this->daemon($rabbit, failMode: RabbitMessageActionEnum::MODE_REQUEUE)
+            ->processExchange($exchange, $this->stopAfter($rabbit, 2, function ($json) use (&$seen) {
+                $seen[] = $json->id;
+                return count($seen) > 1;
+            }), ['order.*']);
+
+        self::assertSame([1, 1], $seen);
+    }
 }

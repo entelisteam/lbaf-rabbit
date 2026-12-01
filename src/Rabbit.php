@@ -292,7 +292,8 @@ class Rabbit
      * Запуск воркера
      *
      * @param string $queue очередь
-     * @param Closure $callback обработчик сообщений от rabbit (worker)
+     * @param Closure $callback обработчик сообщений от rabbit (worker): func(AMQPMessage $msg, string $queue),
+     *                          $queue - фактическое имя очереди (для временной очереди его генерирует брокер)
      * @param RabbitWorkerOptions $options
      * @throws Throwable ошибка подключения или канала - воркер останавливается
      */
@@ -342,7 +343,7 @@ class Rabbit
                 false,
                 false,
                 false,
-                $callback
+                fn(AMQPMessage $msg) => $callback($msg, $queue)
             );
         };
 

@@ -62,7 +62,8 @@ class Daemon
         $fail_mode = $this->options->failMode;
 
         // Обертка над переданным нам $callback
-        $callbackWrapper = function (AMQPMessage $msg) use ($queueName, &$callback, $rabbit, $exception_mode, $fail_mode) {
+        // $queue - фактическое имя очереди: при пустом $queueName брокер создает временную со своим именем
+        $callbackWrapper = function (AMQPMessage $msg, string $queue) use (&$callback, $rabbit, $exception_mode, $fail_mode) {
             // Например, восстанавливаем соединение с базой
             // если что-то пойдет не так, демон умрет и будет перезапущен извне
             foreach ($this->beforeMessage as $fn) {
@@ -90,13 +91,13 @@ class Daemon
                 $this->options->logger?->error($throwable->getMessage(), ['exception' => $throwable]);
 
                 // Обработка возникших исключений
-                $rabbit->finalizeMessage($msg, $exception_mode, $queueName);
+                $rabbit->finalizeMessage($msg, $exception_mode, $queue);
                 return;
             }
 
             // Вне try: исключение из finalizeMessage (MODE_DIE) не должно обрабатываться как ошибка обработчика
             if (!$result) {
-                $rabbit->finalizeMessage($msg, $fail_mode, $queueName);
+                $rabbit->finalizeMessage($msg, $fail_mode, $queue);
             } else {
                 $rabbit->confirm($msg);
             }

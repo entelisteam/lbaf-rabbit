@@ -28,8 +28,8 @@ final class DaemonTest extends TestCase
             return true;
         });
 
-        ($worker->callback)(new AMQPMessage('{"id":1}'));
-        ($worker->callback)(new AMQPMessage('{"id":2}'));
+        ($worker->callback)(new AMQPMessage('{"id":1}'), 'q');
+        ($worker->callback)(new AMQPMessage('{"id":2}'), 'q');
 
         self::assertSame(['ping1', 'ping2', 'handle 1', 'ping1', 'ping2', 'handle 2'], $calls);
     }
@@ -41,7 +41,7 @@ final class DaemonTest extends TestCase
         $daemon->processQueue('q', fn() => self::fail('handler must not run'));
 
         $this->expectExceptionMessage('db is gone');
-        ($worker->callback)(new AMQPMessage('{}'));
+        ($worker->callback)(new AMQPMessage('{}'), 'q');
     }
 
     #[DataProvider('provideStopSignals')]

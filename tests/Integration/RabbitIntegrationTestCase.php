@@ -28,6 +28,8 @@ abstract class RabbitIntegrationTestCase extends TestCase
     private array $queues = [];
     /** @var list<string> */
     private array $exchanges = [];
+    /** @var list<resource> */
+    private array $processes = [];
 
     public static function setUpBeforeClass(): void
     {
@@ -46,6 +48,14 @@ abstract class RabbitIntegrationTestCase extends TestCase
 
     protected function tearDown(): void
     {
+        pcntl_alarm(0);
+        pcntl_signal(SIGALRM, SIG_DFL);
+
+        foreach ($this->processes as $process) {
+            proc_close($process);
+        }
+        $this->processes = [];
+
         $channel = $this->admin();
         foreach ($this->queues as $queue) {
             $channel->queue_delete($queue);
@@ -105,6 +115,16 @@ abstract class RabbitIntegrationTestCase extends TestCase
         return $messages;
     }
 
+    /**
+     * Страховка от зависания: если ожидаемые сообщения не пришли, воркер остановится сам
+     */
+    protected function stopWorkerAfter(Rabbit $rabbit, int $seconds): void
+    {
+        pcntl_async_signals(true);
+        pcntl_signal(SIGALRM, fn() => $rabbit->stopWorker());
+        pcntl_alarm($seconds);
+    }
+
     protected function daemon(
         Rabbit $rabbit,
         RabbitMessageActionEnum $failMode = RabbitMessageActionEnum::MODE_REJECT,
@@ -126,6 +146,22 @@ abstract class RabbitIntegrationTestCase extends TestCase
             }
             return $handler($json);
         };
+    }
+
+    /**
+     * Публикует сообщение в обменник из отдельного процесса через $delay секунд.
+     * Нужно, когда очередь создает сам воркер (временная очередь) и опубликовать заранее нельзя.
+     */
+    protected function publishLater(float $delay, string $exchange, string $routingKey, string $body): void
+    {
+        $command = [PHP_BINARY, __DIR__ . '/bin/publish-later.php', (string)$delay, $exchange, $routingKey, $body];
+        $env = [];
+        foreach (['HOST', 'PORT', 'USER', 'PASSWORD'] as $name) {
+            $env['LBAF_TEST_RABBIT_' . $name] = self::env($name);
+        }
+        $process = proc_open($command, [], $pipes, null, $env);
+        self::assertIsResource($process);
+        $this->processes[] = $process;
     }
 
     private function uniqueName(string $suffix): string
