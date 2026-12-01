@@ -37,4 +37,27 @@ final class RabbitTest extends RabbitIntegrationTestCase
         self::assertTrue($rabbit->pushToQueue($queue, 'after error'));
         self::assertSame(1, $this->messageCount($queue));
     }
+
+    /**
+     * startWorker закрывает соединение при выходе - объект должен переподключиться при следующем вызове
+     */
+    public function testRabbitIsUsableAfterWorkerStopped(): void
+    {
+        $rabbit = $this->rabbit();
+        $queue = $this->queueName();
+        $rabbit->createQueue($queue);
+        $rabbit->pushToQueue($queue, json_encode(['id' => 1]));
+
+        $this->daemon($rabbit)->processQueue($queue, $this->stopAfter($rabbit, 1, fn() => true));
+
+        self::assertTrue($rabbit->pushToQueue($queue, json_encode(['id' => 2])));
+        self::assertSame(1, $this->messageCount($queue));
+
+        $seen = [];
+        $this->daemon($rabbit)->processQueue($queue, $this->stopAfter($rabbit, 1, function ($json) use (&$seen) {
+            $seen[] = $json->id;
+            return true;
+        }));
+        self::assertSame([2], $seen);
+    }
 }
