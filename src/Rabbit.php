@@ -40,6 +40,10 @@ class Rabbit
      * Таймаут ожидания чтения
      */
     private const CONSUMER_WAIT_TIMEOUT = 300;
+    /**
+     * Как часто воркер проверяет запрос на остановку (stopWorker), пока ждет сообщения
+     */
+    private const STOP_CHECK_INTERVAL = 1;
     private const RPC_WAIT_TIMEOUT = 300;
     private const HEARTBEAT = 60;
     private const TMP_QUEUE_TTL = 900000; // 15 минут
@@ -53,6 +57,8 @@ class Rabbit
     private ?AMQPChannel $channel;
 
     private RabbitConfig $config;
+
+    private bool $stopWorker = false;
 
     function __construct(RabbitConfig $config)
     {
@@ -294,10 +300,11 @@ class Rabbit
      * @param string $queue очередь
      * @param Closure $callback обработчик сообщений от rabbit (worker)
      * @param RabbitWorkerOptions $options
-     * @todo обрабатывать сигналы
      */
     public function startWorker(string $queue, Closure $callback, RabbitWorkerOptions $options): void
     {
+        $this->stopWorker = false;
+
         $qos            = $options->qos;
         $exchange       = $options->exchange;
         $topics         = $options->topics;
@@ -346,13 +353,20 @@ class Rabbit
 
         try {
             $consume_function();
-            while ($this->_getChannel()->is_consuming()) {
+            // ждем короткими интервалами, чтобы быстро заметить stopWorker
+            $idle = 0;
+            while (!$this->stopWorker && $this->_getChannel()->is_consuming()) {
                 try {
-                    $this->_getChannel()->wait(null, false, self::CONSUMER_WAIT_TIMEOUT);
+                    $this->_getChannel()->wait(null, false, self::STOP_CHECK_INTERVAL);
+                    $idle = 0;
                 } catch (AMQPTimeoutException $e) {
-                    $this->channel->close();
-                    $this->channel = null;
-                    $consume_function();
+                    $idle += self::STOP_CHECK_INTERVAL;
+                    if ($idle >= self::CONSUMER_WAIT_TIMEOUT) {
+                        $idle = 0;
+                        $this->channel->close();
+                        $this->channel = null;
+                        $consume_function();
+                    }
                 }
             }
             $this->_closeConnection();
@@ -360,6 +374,17 @@ class Rabbit
             error_log($throwable->getMessage() . ' in ' . $throwable->getFile() . ' line ' . $throwable->getLine());
             error_log($throwable->getTraceAsString());
         }
+    }
+
+    /**
+     * Просит воркер остановиться: текущее сообщение будет обработано до конца,
+     * после чего startWorker закроет соединение и вернет управление.
+     * Неподтвержденные сообщения (из qos) RabbitMQ вернет в очередь.
+     * Безопасно вызывать из обработчика сигнала.
+     */
+    public function stopWorker(): void
+    {
+        $this->stopWorker = true;
     }
 
 

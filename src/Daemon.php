@@ -102,6 +102,16 @@ class Daemon
             }
         };
 
+        // SIGTERM (docker stop, systemd, supervisor) и SIGINT (Ctrl+C) завершают демона штатно:
+        // текущее сообщение дорабатывается, после чего processQueue/processExchange возвращает управление.
+        // Без ext-pcntl сигналы не перехватываются - процесс убивается сразу, как и раньше
+        if (extension_loaded('pcntl')) {
+            pcntl_async_signals(true);
+            foreach ([SIGTERM, SIGINT] as $signal) {
+                pcntl_signal($signal, fn() => $this->rabbit->stopWorker());
+            }
+        }
+
         // Запускаем воркера, используя обертку
         $this->rabbit->startWorker(
             $queueName,

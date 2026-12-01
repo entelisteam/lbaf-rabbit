@@ -10,6 +10,8 @@ use EntelisTeam\Lbaf\Rabbit\DaemonOptions;
 use EntelisTeam\Lbaf\Rabbit\Rabbit;
 use EntelisTeam\Lbaf\Rabbit\RabbitMessageActionEnum;
 use PhpAmqpLib\Message\AMQPMessage;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -40,6 +42,29 @@ final class DaemonTest extends TestCase
 
         $this->expectExceptionMessage('db is gone');
         ($worker->callback)(new AMQPMessage('{}'));
+    }
+
+    #[DataProvider('provideStopSignals')]
+    #[RequiresPhpExtension('pcntl')]
+    #[RequiresPhpExtension('posix')]
+    public function testStopSignalStopsWorker(int $signal): void
+    {
+        $rabbit = $this->createMock(Rabbit::class);
+        $rabbit->method('startWorker')->willReturnCallback(fn() => posix_kill(getmypid(), $signal));
+        $rabbit->expects(self::once())->method('stopWorker');
+
+        try {
+            $daemon = new Daemon($rabbit, new DaemonOptions(1, RabbitMessageActionEnum::MODE_REJECT, RabbitMessageActionEnum::MODE_REJECT));
+            $daemon->processQueue('q', fn() => true);
+        } finally {
+            pcntl_signal($signal, SIG_DFL);
+        }
+    }
+
+    public static function provideStopSignals(): iterable
+    {
+        yield 'SIGTERM' => [SIGTERM];
+        yield 'SIGINT' => [SIGINT];
     }
 
     /**
