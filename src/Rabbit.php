@@ -560,7 +560,8 @@ class Rabbit
      */
     private function _getChannel()
     {
-        if (empty($this->channel)) {
+        // канал закрывается брокером при канальной ошибке (404, 406 и т.п.) - открываем новый
+        if (empty($this->channel) || !$this->channel->is_open()) {
             $this->channel = $this->_getConnection()->channel();
             if (empty($this->channel)) {
                 throw new Exception('rabbitmq channel failed');
