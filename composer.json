@@ -1,0 +1,45 @@
+{
+  "name": "entelisteam/lbaf-rabbit",
+  "description": "RabbitMQ client and queue consumer daemon for LBAF.",
+  "type": "library",
+  "license": "MIT",
+  "keywords": [
+    "rabbitmq", "amqp", "queue", "daemon"
+  ],
+  "authors": [
+    {
+      "name": "Dim Entelis",
+      "homepage": "https://github.com/dentelis"
+    }
+  ],
+  "require": {
+    "php": "~8.2",
+    "php-amqplib/php-amqplib": "^3.7",
+    "psr/log": "^2.0 || ^3.0"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^12.0",
+    "entelisteam/lbaf-rector": "^1.0"
+  },
+  "autoload": {
+    "psr-4": {
+      "EntelisTeam\\Lbaf\\Rabbit\\": "src/",
+      "EntelisTeam\\Lbaf\\Rabbit\\Rector\\": "rector/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "EntelisTeam\\Lbaf\\Rabbit\\Tests\\": "tests/"
+    }
+  },
+  "extra": {
+    "lbaf-rector-migrations": "EntelisTeam\\Lbaf\\Rabbit\\Rector\\MigrationList"
+  },
+  "scripts": {
+    "test": "vendor/bin/phpunit --display-warnings",
+    "rector:check": "vendor/bin/rector process --dry-run",
+    "rector:fix": "vendor/bin/rector process",
+    "post-update-cmd": "test ! -f vendor/bin/rector || vendor/bin/rector process"
+  },
+  "minimum-stability": "stable"
+}

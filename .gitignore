@@ -1,0 +1,6 @@
+.idea
+.claude
+vendor
+.php-cs-fixer.cache
+/.phpunit*
+/composer.lock
