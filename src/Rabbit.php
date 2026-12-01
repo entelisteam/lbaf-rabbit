@@ -13,6 +13,7 @@ use PhpAmqpLib\Exception\AMQPTimeoutException;
 use PhpAmqpLib\Exchange\AMQPExchangeType;
 use PhpAmqpLib\Message\AMQPMessage;
 use PhpAmqpLib\Wire\AMQPTable;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -75,7 +76,14 @@ class Rabbit
      */
     public function createQueue(string $queueName, array $options = [])
     {
-        return $this->_declareQueue($queueName, $options);
+        try {
+            return $this->_declareQueue($queueName, $options);
+        } catch (Exception $e) {
+            error_log('Не удалось создать очередь ' . $queueName . '!');
+
+            // @todo log Exception via \helper\error analog
+            return false;
+        }
     }
 
     /**
@@ -110,7 +118,11 @@ class Rabbit
      */
     public function createExchange(string $exchangeName, array $options = [])
     {
-        return $this->_declareExchange($exchangeName, $options);
+        try {
+            return $this->_declareExchange($exchangeName, $options);
+        } catch (Exception) {
+            return false;
+        }
     }
 
     /**
@@ -305,34 +317,29 @@ class Rabbit
         $exchange       = $options->exchange;
         $topics         = $options->topics;
 
+        // Ошибки настройки останавливают запуск: иначе воркер работает в некорректном состоянии
+        // (без очереди, без привязки к exchange или без ограничения prefetch)
+
         // Если задано название очереди, то создаем с названием, иначе это временная очередь
         if ($queue) {
-            $queue = $this->createQueue($queue);
+            $queue = $this->_declareQueue($queue);
         } else {
             $queue = $this->createTmpQueue();
+            if ($queue === '') {
+                throw new RuntimeException('Cannot create temporary queue');
+            }
         }
 
         // Привязка очереди к exchange
         if ($exchange) {
-            $this->createExchange($exchange);
-
-            try {
-                foreach ($topics as $binding_key) {
-                    $this->_getChannel()->queue_bind($queue, $exchange, $binding_key);
-                }
-            } catch (Exception $e) {
-                error_log('Binding_key = ' . $binding_key . ' exception occurred');
-
-                // может стоит считать, что это critical...
+            $this->_declareExchange($exchange);
+            foreach ($topics as $binding_key) {
+                $this->_getChannel()->queue_bind($queue, $exchange, $binding_key);
             }
         }
 
         // Установка QoS
-        try {
-            $this->_getChannel()->basic_qos(null, $qos, null);
-        } catch (Exception $e) {
-            error_log('Set QoS = ' . $qos . ' exception occurred');
-        }
+        $this->_getChannel()->basic_qos(null, $qos, null);
 
         // Обработчик потребителя
         $consume_function = function () use ($queue, $callback) {
@@ -401,17 +408,13 @@ class Rabbit
      */
     private function _declareExchange(string $exchangeName, array $options = [])
     {
-        try {
-            $this->_getChannel()->exchange_declare(
-                $exchangeName,
-                $options['type'] ?? AMQPExchangeType::TOPIC,
-                $options['passive'] ?? false,
-                $options['durable'] ?? true,
-                $options['auto_delete'] ?? false
-            );
-        } catch (Exception) {
-            return false;
-        }
+        $this->_getChannel()->exchange_declare(
+            $exchangeName,
+            $options['type'] ?? AMQPExchangeType::TOPIC,
+            $options['passive'] ?? false,
+            $options['durable'] ?? true,
+            $options['auto_delete'] ?? false
+        );
 
         return true;
     }
@@ -434,70 +437,63 @@ class Rabbit
             ]);
         }
 
-        try {
-            $answer = $this->_getChannel()->queue_declare(
-                $queueName,
-                /**
-                 * bit passive
-                 * If set, the server will reply with Declare-Ok if the exchange already exists with the same name, and raise an error if not.
-                 *
-                 * The client can use this to check whether an exchange exists without modifying the server state.
-                 * When set, all other method fields except name and no-wait are ignored. (!!!)
-                 * A declare with both passive and no-wait has no effect. Arguments are compared for semantic equivalence.
-                 *
-                 * If set, and the exchange does not already exist, the server MUST raise a channel exception with reply code 404 (not found).
-                 *
-                 * If not set and the exchange exists, the server MUST check that the existing exchange has the same values for type, durable, and arguments fields.
-                 * The server MUST respond with Declare-Ok if the requested exchange matches these fields, and MUST raise a channel exception if not.
-                 */
-                ($options['passive'] ?? false),
+        $answer = $this->_getChannel()->queue_declare(
+            $queueName,
+            /**
+             * bit passive
+             * If set, the server will reply with Declare-Ok if the exchange already exists with the same name, and raise an error if not.
+             *
+             * The client can use this to check whether an exchange exists without modifying the server state.
+             * When set, all other method fields except name and no-wait are ignored. (!!!)
+             * A declare with both passive and no-wait has no effect. Arguments are compared for semantic equivalence.
+             *
+             * If set, and the exchange does not already exist, the server MUST raise a channel exception with reply code 404 (not found).
+             *
+             * If not set and the exchange exists, the server MUST check that the existing exchange has the same values for type, durable, and arguments fields.
+             * The server MUST respond with Declare-Ok if the requested exchange matches these fields, and MUST raise a channel exception if not.
+             */
+            ($options['passive'] ?? false),
 
-                /**
-                 * bit durable
-                 *
-                 * If set when creating a new exchange, the exchange will be marked as durable.
-                 * Durable exchanges remain active when a server restarts.
-                 * Non-durable exchanges (transient exchanges) are purged if/when a server restarts.
-                 */
-                ($options['durable'] ?? true),
+            /**
+             * bit durable
+             *
+             * If set when creating a new exchange, the exchange will be marked as durable.
+             * Durable exchanges remain active when a server restarts.
+             * Non-durable exchanges (transient exchanges) are purged if/when a server restarts.
+             */
+            ($options['durable'] ?? true),
 
-                /**
-                 * bit exclusive
-                 *
-                 * Exclusive queues may only be accessed by the current connection, and are deleted when that connection closes. Passive declaration of an exclusive queue by other connections are not allowed.
-                 *
-                 * The server MUST support both exclusive (private) and non-exclusive (shared) queues.
-                 * The client MAY NOT attempt to use a queue that was declared as exclusive by another still-open connection.
-                 */
-                ($options['exclusive'] ?? false),
+            /**
+             * bit exclusive
+             *
+             * Exclusive queues may only be accessed by the current connection, and are deleted when that connection closes. Passive declaration of an exclusive queue by other connections are not allowed.
+             *
+             * The server MUST support both exclusive (private) and non-exclusive (shared) queues.
+             * The client MAY NOT attempt to use a queue that was declared as exclusive by another still-open connection.
+             */
+            ($options['exclusive'] ?? false),
 
-                /**
-                 * bit auto-delete
-                 *
-                 *    ВАЖНО! Очередь удаляется не когда она пустая и все такое, а тупо когда от неё отключается последний воркер!!!
-                 *    Т.е в очереди могут быть записи, воркер почему-то отвалился, очередь убивается.
-                 *    Кейс использования навскидку не понятен
-                 *
-                 * If set, the exchange is deleted when all queues have finished using it.
-                 *
-                 * The server SHOULD allow for a reasonable delay between the point when it determines that an exchange is not being used (or no longer used),
-                 * and the point when it deletes the exchange. At the least it must allow a client to create an exchange and then bind a queue to it, with a small but non-zero delay between these two actions.
-                 * The server MUST ignore the auto-delete field if the exchange already exists.
-                 */
-                ($options['auto_delete'] ?? false),
+            /**
+             * bit auto-delete
+             *
+             *    ВАЖНО! Очередь удаляется не когда она пустая и все такое, а тупо когда от неё отключается последний воркер!!!
+             *    Т.е в очереди могут быть записи, воркер почему-то отвалился, очередь убивается.
+             *    Кейс использования навскидку не понятен
+             *
+             * If set, the exchange is deleted when all queues have finished using it.
+             *
+             * The server SHOULD allow for a reasonable delay between the point when it determines that an exchange is not being used (or no longer used),
+             * and the point when it deletes the exchange. At the least it must allow a client to create an exchange and then bind a queue to it, with a small but non-zero delay between these two actions.
+             * The server MUST ignore the auto-delete field if the exchange already exists.
+             */
+            ($options['auto_delete'] ?? false),
 
-                /**
-                 * no wait
-                 */
-                false,
-                $amqptable ?? []
-            );
-        } catch (Exception $e) {
-            error_log('Не удалось создать очередь ' . $queueName . '!');
-
-            // @todo log Exception via \helper\error analog
-            return false;
-        }
+            /**
+             * no wait
+             */
+            false,
+            $amqptable ?? []
+        );
 
         return (is_array($answer) ? $answer[0] : $answer);
     }
