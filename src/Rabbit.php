@@ -3,7 +3,6 @@
 namespace EntelisTeam\Lbaf\Rabbit;
 
 use Closure;
-use ErrorException;
 use Exception;
 use PhpAmqpLib\Channel\AMQPChannel;
 use PhpAmqpLib\Connection\AMQPStreamConnection;
@@ -44,7 +43,6 @@ class Rabbit
      * Как часто воркер проверяет запрос на остановку (stopWorker), пока ждет сообщения
      */
     private const STOP_CHECK_INTERVAL = 1;
-    private const RPC_WAIT_TIMEOUT = 300;
     private const HEARTBEAT = 60;
     private const TMP_QUEUE_TTL = 900000; // 15 минут
 
@@ -136,25 +134,15 @@ class Rabbit
      *
      * @param string $queueName Название очереди
      * @param string $data Сообщение для отправки в очередь
-     * @param string|null $reply_to
-     * @param string|null $correlation_id
      * @return bool
      */
-    public function pushToQueue(string $queueName, string $data, string $reply_to = null, string $correlation_id = null): bool
+    public function pushToQueue(string $queueName, string $data): bool
     {
         $result = false;
 
         $options = [
             'delivery_mode' => AMQPMessage::DELIVERY_MODE_PERSISTENT,
         ];
-
-        if (isset($reply_to)) {
-            $options['reply_to'] = $reply_to;
-        }
-
-        if (isset($correlation_id)) {
-            $options['correlation_id'] = $correlation_id;
-        }
 
         for ($i = 0; $i < self::PUSH_TRY_COUNT; $i++) {
             try {
@@ -593,123 +581,5 @@ class Rabbit
         if (!empty($this->connection)) {
             $this->connection->close();
         }
-    }
-
-
-    /**
-     * RPC functionality
-     * @todo @fixme хорошенько посмотреть, надо ли нам все это дело
-     */
-
-    /**
-     * Получение первого сообщения с correlation_id из очереди
-     *
-     * @param string $queueName
-     * @param string $correlation_id
-     * @param int $wait_timeout
-     * @return string|null
-     * @throws ErrorException
-     */
-    public function getFirstMessage(string $queueName, string $correlation_id, int $wait_timeout): ?string
-    {
-        $response = null;
-
-        $this->channel->basic_consume(
-            $queueName,
-            '',
-            false,
-            true,
-            false,
-            false,
-            function ($msg) use (&$response, $correlation_id) {
-                if ($msg->get('correlation_id') == $correlation_id) {
-                    $response = $msg->body;
-                }
-            }
-        );
-
-        while (!$response) {
-            $this->channel->wait(null, false, $wait_timeout);
-        }
-
-        return $response;
-    }
-
-    /**
-     * @param string $queueName
-     * @param string $data
-     * @param int $wait_timeout
-     * @return string|null
-     * @throws ErrorException
-     *
-     * @todo review!
-     */
-    public function pushRPC(string $queueName, string $data, int $wait_timeout = self::RPC_WAIT_TIMEOUT): ?string
-    {
-        $tmp_queue = $this->_declareQueue('');
-        $corr_id = uniqid();
-
-        $result = false;
-        for ($i = 10; $i > 0; $i--) {
-            try {
-                $this->_getChannel()->basic_publish(
-                    new AMQPMessage(
-                        $data,
-                        [
-                            'correlation_id' => $corr_id,
-                            'reply_to' => $tmp_queue,
-                        ]
-                    ),
-                    '',  //exchange
-                    $queueName //routing_key
-                );
-                $result = true;
-                break; // выходим из цикла
-            } catch (Exception $e) {
-                // 0.5 sec
-                usleep(500000);
-            }
-        }
-
-        if (!$result) {
-            return null;
-        }
-
-        return $this->getFirstMessage($tmp_queue, $corr_id, $wait_timeout);
-    }
-
-    /**
-     * @param AMQPMessage $message
-     * @param string $data
-     * @return void
-     * @todo review!
-     * @todo @old У нас не всегда есть возможность юзать объект AMQPMessage. И оно по больщому счёту и не нужно
-     */
-    public function replyRPC(AMQPMessage $message, string $data): void
-    {
-        try {
-            $reply_queue = $message->get('reply_to');
-        } catch (Exception $e) {
-            $reply_queue = false;
-        }
-
-        if (!$reply_queue) {
-            return;
-        }
-
-        try {
-            $corr_id = $message->get('correlation_id');
-        } catch (Exception $e) {
-            $corr_id = '';
-        }
-
-        $message->get('channel')->basic_publish(
-            new AMQPMessage(
-                $data,
-                ['correlation_id' => $corr_id]
-            ),
-            '',
-            $reply_queue
-        );
     }
 }

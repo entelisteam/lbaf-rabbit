@@ -25,18 +25,17 @@
 - [ ] **Ошибки `confirm`/`reject` проглатываются.** Если `ack` не дошёл, воркер продолжает работать на мёртвом канале. Лучше пробрасывать ошибку и переподключаться.
 
 ## Архитектура и API
-- [ ] **`Rabbit` делает всё сразу:** соединение, объявление очередей и exchange, публикация, потребление, политика обработки сообщений (`finalizeMessage` и `RabbitMessageActionEnum`), RPC. Кандидаты на разделение: Connection, Publisher, Consumer. `finalizeMessage` по смыслу относится к Daemon.
+- [ ] **`Rabbit` делает всё сразу:** соединение, объявление очередей и exchange, публикация, потребление, политика обработки сообщений (`finalizeMessage` и `RabbitMessageActionEnum`). Кандидаты на разделение: Connection, Publisher, Consumer. `finalizeMessage` по смыслу относится к Daemon.
 - [ ] **Опции очередей и exchange передаются массивами** (`$options['durable'] ?? true`). Заменить на value-объекты по аналогии с `RabbitWorkerOptions`; `@todo` уже есть.
 - [ ] **Константы захардкожены** (таймауты, heartbeat, TTL, число попыток). Перенести в `RabbitConfig`; `@todo` уже есть.
 - [ ] **Параметры подключения зашиты в код:** `AMQPLAIN`, locale, `keepalive=false`. Нет TLS (`AMQPSSLConnection`) и списка хостов для кластера.
-- [ ] **RPC (`pushRPC`, `getFirstMessage`, `replyRPC`) нигде не используется,** помечен `@fixme` и `@todo review`. Есть замечания из security review core (G5-1, G5-2): предсказуемый `uniqid()` в correlation_id, сравнение через `==`, неэксклюзивная reply-очередь, `no_ack=true` теряет чужие ответы. Предлагаю удалить до тега v1.0.0, чтобы не тащить его в публичный API.
 - [ ] **Временные очереди неэксклюзивные и живут 15 минут** (`x-expires`) после отключения консьюмера. Для одноразовых очередей логичнее `exclusive`.
 - [ ] **Обработчик получает «сырой» `AMQPMessage`,** и Daemon сам разбирает тело через `json_decode`. Детали AMQP протекают в API.
 
 ## Качество кода
 - [ ] **Логирование через `error_log`,** у которого в разных местах разные форматы даты, а часть ошибок (`pushToExchange`) не логируется вообще. Принимать `LoggerInterface` (psr/log уже в зависимостях).
 - [ ] **Нет собственных исключений.** Наружу уходят голые `Exception`, `false` и `null` вперемешку. Ввести `RabbitException` (`ConnectionException`, `PublishException`) и единый контракт ошибок.
-- [ ] **Неявный nullable** (`string $reply_to = null`, `string $requeueQueue = null`) объявлен deprecated в PHP 8.4. Заменить на `?string`.
+- [ ] **Неявный nullable** (`string $requeueQueue = null` в `finalizeMessage`) объявлен deprecated в PHP 8.4. Заменить на `?string`.
 - [ ] **Не хватает типов:** нет return types (`createQueue`, `createExchange`, `checkQueue`, `ping`, `_getChannel`, `finalizeMessage`), у `finalizeMessage` не указана видимость, docblock'и противоречат коду (`false|string|null`).
 - [ ] **Мёртвый и устаревший код:**
   - `$this->config->vhost ?? '/'` — `vhost` не nullable;
