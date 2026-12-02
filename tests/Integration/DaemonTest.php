@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace EntelisTeam\Lbaf\Rabbit\Tests\Integration;
 
-use EntelisTeam\Lbaf\Rabbit\Exception\WorkerDieException;
+use EntelisTeam\Lbaf\Rabbit\Exception\RabbitWorkerDieException;
 use EntelisTeam\Lbaf\Rabbit\RabbitMessageActionEnum;
 use RuntimeException;
 
@@ -16,7 +16,7 @@ final class DaemonTest extends RabbitIntegrationTestCase
         $queue = $this->queueName();
         $rabbit->createQueue($queue);
         foreach ([1, 2, 3] as $id) {
-            self::assertTrue($rabbit->pushToQueue($queue, json_encode(['id' => $id])));
+            $rabbit->pushToQueue($queue, json_encode(['id' => $id]));
         }
 
         $seen = [];
@@ -141,8 +141,8 @@ final class DaemonTest extends RabbitIntegrationTestCase
                     $calls++;
                     return false;
                 });
-            self::fail('WorkerDieException expected');
-        } catch (WorkerDieException) {
+            self::fail('RabbitWorkerDieException expected');
+        } catch (RabbitWorkerDieException) {
         }
 
         self::assertSame(1, $calls);
@@ -156,7 +156,7 @@ final class DaemonTest extends RabbitIntegrationTestCase
         $rabbit->createQueue($queue);
         $rabbit->pushToQueue($queue, json_encode(['id' => 1]));
 
-        $this->expectException(WorkerDieException::class);
+        $this->expectException(RabbitWorkerDieException::class);
         try {
             $this->daemon($rabbit, exceptionMode: RabbitMessageActionEnum::MODE_DIE)
                 ->processQueue($queue, fn() => throw new RuntimeException('handler failed'));

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace EntelisTeam\Lbaf\Rabbit\Tests\Integration;
 
+use EntelisTeam\Lbaf\Rabbit\Exception\RabbitDeclareException;
 use EntelisTeam\Lbaf\Rabbit\Rabbit;
 use EntelisTeam\Lbaf\Rabbit\RabbitWorkerOptions;
 use PhpAmqpLib\Channel\AMQPChannel;
@@ -26,12 +27,13 @@ final class RabbitTest extends RabbitIntegrationTestCase
 
         self::assertFalse($rabbit->checkQueue($this->queueName('missing')));
 
-        self::assertTrue($rabbit->pushToQueue($queue, 'after error'));
+        $rabbit->pushToQueue($queue, 'after error');
         self::assertSame(1, $this->messageCount($queue));
     }
 
     /**
-     * Публикация в несуществующий обменник закрывает канал асинхронно - ошибка всплывает на следующей операции
+     * Публикация в несуществующий обменник закрывает канал асинхронно: без publisher confirms
+     * ошибка всплывает на следующей синхронной операции, а после нее канал открывается заново
      */
     public function testChannelIsRecreatedAfterPublishToMissingExchange(): void
     {
@@ -39,10 +41,16 @@ final class RabbitTest extends RabbitIntegrationTestCase
         $queue = $this->queueName();
         $rabbit->createQueue($queue);
 
-        $rabbit->pushToExchange($this->exchangeName('missing'), 'key', 'lost');
-        $rabbit->createQueue($queue);
+        $missing = $this->exchangeName('missing');
+        $rabbit->pushToExchange($missing, 'key', 'lost');
+        try {
+            $rabbit->createQueue($queue);
+            self::fail('Publish error must surface on the next operation');
+        } catch (RabbitDeclareException $e) {
+            self::assertStringContainsString("no exchange '{$missing}'", $e->getMessage());
+        }
 
-        self::assertTrue($rabbit->pushToQueue($queue, 'after error'));
+        $rabbit->pushToQueue($queue, 'after error');
         self::assertSame(1, $this->messageCount($queue));
     }
 
@@ -58,7 +66,7 @@ final class RabbitTest extends RabbitIntegrationTestCase
 
         $this->daemon($rabbit)->processQueue($queue, $this->stopAfter($rabbit, 1, fn() => true));
 
-        self::assertTrue($rabbit->pushToQueue($queue, json_encode(['id' => 2])));
+        $rabbit->pushToQueue($queue, json_encode(['id' => 2]));
         self::assertSame(1, $this->messageCount($queue));
 
         $seen = [];
@@ -79,7 +87,7 @@ final class RabbitTest extends RabbitIntegrationTestCase
 
         $queue = $this->queueName();
         $rabbit->createQueue($queue);
-        self::assertTrue($rabbit->pushToQueue($queue, 'after ping'));
+        $rabbit->pushToQueue($queue, 'after ping');
         self::assertSame(1, $this->messageCount($queue));
     }
 
@@ -93,9 +101,9 @@ final class RabbitTest extends RabbitIntegrationTestCase
         $rabbit = $this->rabbit();
         $this->stopWorkerAfter($rabbit, 5);
 
-        $this->expectException(AMQPProtocolChannelException::class);
-        $this->expectExceptionMessage('PRECONDITION_FAILED');
-        $rabbit->startWorker($queue, fn() => null, new RabbitWorkerOptions());
+        $e = $this->catchDeclareException(fn() => $rabbit->startWorker($queue, fn() => null, new RabbitWorkerOptions()));
+        self::assertSame('queue', $e->entity);
+        self::assertSame($queue, $e->name);
     }
 
     /**
@@ -108,9 +116,9 @@ final class RabbitTest extends RabbitIntegrationTestCase
         $rabbit = $this->rabbit();
         $this->stopWorkerAfter($rabbit, 5);
 
-        $this->expectException(AMQPProtocolChannelException::class);
-        $this->expectExceptionMessage('PRECONDITION_FAILED');
-        $rabbit->startWorker($this->queueName(), fn() => null, new RabbitWorkerOptions(exchange: $exchange, topics: ['order.*']));
+        $e = $this->catchDeclareException(fn() => $rabbit->startWorker($this->queueName(), fn() => null, new RabbitWorkerOptions(exchange: $exchange, topics: ['order.*'])));
+        self::assertSame('exchange', $e->entity);
+        self::assertSame($exchange, $e->name);
     }
 
     /**
@@ -166,8 +174,51 @@ final class RabbitTest extends RabbitIntegrationTestCase
     private function assertRabbitWorks(Rabbit $rabbit): void
     {
         $queue = $this->queueName();
-        self::assertNotFalse($rabbit->createQueue($queue));
-        self::assertTrue($rabbit->pushToQueue($queue, 'after reconnect'));
+        self::assertSame($queue, $rabbit->createQueue($queue));
+        $rabbit->pushToQueue($queue, 'after reconnect');
         self::assertSame(1, $this->messageCount($queue));
+    }
+
+    public function testCreateQueueThrowsDeclareException(): void
+    {
+        $queue = $this->queueName();
+        $this->admin()->queue_declare($queue, false, false); //не durable, а мы объявляем durable
+
+        $e = $this->catchDeclareException(fn() => $this->rabbit()->createQueue($queue));
+        self::assertSame('queue', $e->entity);
+        self::assertSame($queue, $e->name);
+    }
+
+    public function testCreateExchangeThrowsDeclareException(): void
+    {
+        $exchange = $this->exchangeName();
+        $this->admin()->exchange_declare($exchange, 'direct', false, true, false); //мы объявляем topic
+
+        $e = $this->catchDeclareException(fn() => $this->rabbit()->createExchange($exchange));
+        self::assertSame('exchange', $e->entity);
+        self::assertSame($exchange, $e->name);
+    }
+
+    public function testCreateQueueReturnsGeneratedNameForTemporaryQueue(): void
+    {
+        $queue = $this->rabbit()->createTmpQueue();
+        $this->forgetQueueAfterTest($queue);
+
+        self::assertStringStartsWith('amq.gen-', $queue);
+    }
+
+    /**
+     * Брокер отказал в объявлении: исходная ошибка AMQP сохраняется в previous
+     */
+    private function catchDeclareException(\Closure $fn): RabbitDeclareException
+    {
+        try {
+            $fn();
+        } catch (RabbitDeclareException $e) {
+            self::assertInstanceOf(AMQPProtocolChannelException::class, $e->getPrevious());
+            self::assertStringContainsString('PRECONDITION_FAILED', $e->getMessage());
+            return $e;
+        }
+        self::fail('RabbitDeclareException expected');
     }
 }

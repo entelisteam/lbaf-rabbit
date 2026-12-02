@@ -3,17 +3,18 @@
 namespace EntelisTeam\Lbaf\Rabbit;
 
 use Closure;
-use EntelisTeam\Lbaf\Rabbit\Exception\WorkerDieException;
+use EntelisTeam\Lbaf\Rabbit\Exception\RabbitConnectException;
+use EntelisTeam\Lbaf\Rabbit\Exception\RabbitDeclareException;
+use EntelisTeam\Lbaf\Rabbit\Exception\RabbitPublishException;
+use EntelisTeam\Lbaf\Rabbit\Exception\RabbitWorkerDieException;
 use Exception;
 use PhpAmqpLib\Channel\AMQPChannel;
 use PhpAmqpLib\Connection\AMQPStreamConnection;
 use PhpAmqpLib\Exception\AMQPHeartbeatMissedException;
-use PhpAmqpLib\Exception\AMQPIOException;
 use PhpAmqpLib\Exception\AMQPTimeoutException;
 use PhpAmqpLib\Exchange\AMQPExchangeType;
 use PhpAmqpLib\Message\AMQPMessage;
 use PhpAmqpLib\Wire\AMQPTable;
-use RuntimeException;
 use Throwable;
 
 /**
@@ -70,19 +71,20 @@ class Rabbit
      *
      * @param string $queueName
      * @param array $options [passive, durable, exclusive, auto_delete]
-     * @return false|string|null
+     * @return string название очереди (для пустого $queueName его генерирует брокер)
+     * @throws RabbitDeclareException брокер отказал, например очередь уже есть с другими параметрами
+     * @throws RabbitConnectException
      *
      * @todo наверное, нужно вынести в класс $options как RabbitWorkerOptions (RabbitQueueOptions)
      */
-    public function createQueue(string $queueName, array $options = [])
+    public function createQueue(string $queueName, array $options = []): string
     {
         try {
             return $this->_declareQueue($queueName, $options);
+        } catch (RabbitConnectException $e) {
+            throw $e;
         } catch (Exception $e) {
-            error_log('Не удалось создать очередь ' . $queueName . '!');
-
-            // @todo log Exception via \helper\error analog
-            return false;
+            throw new RabbitDeclareException('queue', $queueName, $e);
         }
     }
 
@@ -90,38 +92,46 @@ class Rabbit
      * Создание временной очереди
      *
      * @param array $options
-     * @return string
+     * @return string название, сгенерированное брокером
+     * @throws RabbitDeclareException
+     * @throws RabbitConnectException
      */
     public function createTmpQueue(array $options = []): string
     {
-        $tmpQueue = '';
+        $error = null;
         for ($i = 0; $i < self::TMP_QUEUE_RECREATE_TRY_COUNT; $i++) {
             try {
                 $tmpQueue = $this->_declareQueue('', $options);
                 if (!empty($tmpQueue)) {
-                    break;
+                    return $tmpQueue;
                 }
+            } catch (RabbitConnectException $e) {
+                throw $e;
             } catch (Exception $e) {
+                $error = $e;
                 error_log(date('[d-m-Y H:i:s e]') . ' ' . 'tmp queue not created');
             }
         }
-        return $tmpQueue;
+        throw new RabbitDeclareException('queue', '(temporary)', $error);
     }
 
     /**
      * Создает новый обменник.
      * @param string $exchangeName
      * @param array $options [type, passive, durable, auto_delete]
-     * @return bool
+     * @throws RabbitDeclareException брокер отказал, например обменник уже есть с другим типом
+     * @throws RabbitConnectException
      *
      * @todo наверное, нужно вынести в класс $options как RabbitWorkerOptions (RabbitExchangeOptions)
      */
-    public function createExchange(string $exchangeName, array $options = [])
+    public function createExchange(string $exchangeName, array $options = []): void
     {
         try {
-            return $this->_declareExchange($exchangeName, $options);
-        } catch (Exception) {
-            return false;
+            $this->_declareExchange($exchangeName, $options);
+        } catch (RabbitConnectException $e) {
+            throw $e;
+        } catch (Exception $e) {
+            throw new RabbitDeclareException('exchange', $exchangeName, $e);
         }
     }
 
@@ -147,11 +157,11 @@ class Rabbit
      *
      * @param string $queueName Название очереди
      * @param string $data Сообщение для отправки в очередь
-     * @return bool
+     * @throws RabbitPublishException не удалось отправить после всех попыток
      */
-    public function pushToQueue(string $queueName, string $data): bool
+    public function pushToQueue(string $queueName, string $data): void
     {
-        $result = false;
+        $error = null;
 
         $options = [
             'delivery_mode' => AMQPMessage::DELIVERY_MODE_PERSISTENT,
@@ -172,20 +182,14 @@ class Rabbit
                 $ticket = null
                 */
                 );
-                $result = true;
-                break; // выходим из цикла
+                return;
             } catch (Exception $e) {
+                $error = $e;
                 // 0.5 sec
                 usleep(500000);
-
-                if ($i == (self::PUSH_TRY_COUNT - 1)) {
-                    error_log('В очередь ' . $queueName . ' не удалось записать сообщение!');
-
-                    // @todo log Exception via \helper\error analog
-                }
             }
         }
-        return $result;
+        throw new RabbitPublishException('', $queueName, $error);
     }
 
     /**
@@ -194,11 +198,11 @@ class Rabbit
      * @param string $exchangeName
      * @param string $routingKey
      * @param string $data
-     * @return bool
+     * @throws RabbitPublishException не удалось отправить после всех попыток
      */
-    public function pushToExchange(string $exchangeName, string $routingKey, string $data): bool
+    public function pushToExchange(string $exchangeName, string $routingKey, string $data): void
     {
-        $result = false;
+        $error = null;
 
         $options = [
             'delivery_mode' => AMQPMessage::DELIVERY_MODE_PERSISTENT,
@@ -219,14 +223,14 @@ class Rabbit
                 $ticket = null
                 */
                 );
-                $result = true;
-                break; // выходим из цикла
+                return;
             } catch (Exception $e) {
+                $error = $e;
                 // 0.5 sec
                 usleep(500000);
             }
         }
-        return $result;
+        throw new RabbitPublishException($exchangeName, $routingKey, $error);
     }
 
     /**
@@ -264,11 +268,13 @@ class Rabbit
      */
     public function requeue(AMQPMessage $msg, string $queue): void
     {
-        if ($this->pushToQueue($queue, $msg->getBody())) {
-            $this->confirm($msg);
-        } else {
+        try {
+            $this->pushToQueue($queue, $msg->getBody());
+        } catch (RabbitPublishException) {
             $this->reject($msg, true);
+            return;
         }
+        $this->confirm($msg);
     }
 
     /**
@@ -278,7 +284,7 @@ class Rabbit
      * @param RabbitMessageActionEnum $action
      * @param string|null $requeueQueue
      * @return void
-     * @throws WorkerDieException в режиме MODE_DIE
+     * @throws RabbitWorkerDieException в режиме MODE_DIE
      */
     function finalizeMessage(AMQPMessage $msg, RabbitMessageActionEnum $action, string $requeueQueue = null) {
         switch ($action) {
@@ -296,7 +302,7 @@ class Rabbit
 
             case RabbitMessageActionEnum::MODE_DIE:
                 $this->reject($msg, true);
-                throw new WorkerDieException('Message returned to queue, worker stopped (MODE_DIE)');
+                throw new RabbitWorkerDieException((string)$requeueQueue);
         }
     }
 
@@ -322,19 +328,22 @@ class Rabbit
 
         // Если задано название очереди, то создаем с названием, иначе это временная очередь
         if ($queue) {
-            $queue = $this->_declareQueue($queue);
+            $queue = $this->createQueue($queue);
         } else {
             $queue = $this->createTmpQueue();
-            if ($queue === '') {
-                throw new RuntimeException('Cannot create temporary queue');
-            }
         }
 
         // Привязка очереди к exchange
         if ($exchange) {
-            $this->_declareExchange($exchange);
+            $this->createExchange($exchange);
             foreach ($topics as $binding_key) {
-                $this->_getChannel()->queue_bind($queue, $exchange, $binding_key);
+                try {
+                    $this->_getChannel()->queue_bind($queue, $exchange, $binding_key);
+                } catch (RabbitConnectException $e) {
+                    throw $e;
+                } catch (Exception $e) {
+                    throw new RabbitDeclareException('binding', "{$queue} -> {$exchange} ({$binding_key})", $e);
+                }
             }
         }
 
@@ -402,11 +411,10 @@ class Rabbit
      *
      * @param string $exchangeName
      * @param array $options
-     * @return bool
      *
      * @note создано по аналогии с _declareQueue, если мы будем создавать разные виды обменников (по типу c createQueue и createTmpQueue)
      */
-    private function _declareExchange(string $exchangeName, array $options = [])
+    private function _declareExchange(string $exchangeName, array $options = []): void
     {
         $this->_getChannel()->exchange_declare(
             $exchangeName,
@@ -415,8 +423,6 @@ class Rabbit
             $options['durable'] ?? true,
             $options['auto_delete'] ?? false
         );
-
-        return true;
     }
 
     /**
@@ -500,7 +506,7 @@ class Rabbit
 
     /**
      * Проверяет соединение: подключается, если его еще нет, и переподключается при пропущенном heartbeat
-     * @throws Exception не удалось подключиться
+     * @throws RabbitConnectException не удалось подключиться
      */
     public function ping()
     {
@@ -526,7 +532,7 @@ class Rabbit
     }
 
     /**
-     * @throws Exception не удалось подключиться
+     * @throws RabbitConnectException не удалось подключиться
      */
     private function _connect(): void
     {
@@ -563,12 +569,12 @@ class Rabbit
         }
 
         if (empty($this->connection)) {
-            throw new Exception('rabbitmq connection failed');
+            throw new RabbitConnectException($this->config->host, $this->config->port, $connection_exception);
         }
     }
 
     /**
-     * @throws AMQPIOException
+     * @throws RabbitConnectException
      */
     private function _getChannel()
     {
@@ -579,7 +585,7 @@ class Rabbit
         if (empty($this->channel) || !$this->channel->is_open()) {
             $this->channel = $this->connection->channel();
             if (empty($this->channel)) {
-                throw new Exception('rabbitmq channel failed');
+                throw new RabbitConnectException($this->config->host, $this->config->port);
             }
         }
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace EntelisTeam\Lbaf\Rabbit\Rector;
 
 use EntelisTeam\Lbaf\Rabbit\Rector\Migration\Migration_20261201_1200_RabbitSplit;
+use EntelisTeam\Lbaf\Rabbit\Rector\Migration\Migration_20261202_1200_RabbitExceptions;
 use EntelisTeam\Lbaf\Rector\RectorMigrationListInterface;
 
 /**
@@ -19,6 +20,7 @@ final class MigrationList implements RectorMigrationListInterface
     {
         return [
             Migration_20261201_1200_RabbitSplit::class,
+            Migration_20261202_1200_RabbitExceptions::class,
         ];
     }
 }
