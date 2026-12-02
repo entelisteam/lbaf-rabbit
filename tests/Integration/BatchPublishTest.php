@@ -88,7 +88,7 @@ final class BatchPublishTest extends RabbitIntegrationTestCase
 
         $rabbit->pushManyToQueue($queue, ['a', 'b', 'c']);
 
-        self::assertSame(3, $this->messageCount($queue));
+        $this->assertMessageCountEventually(3, $queue);
     }
 
     private function catchPublishException(\Closure $fn): RabbitPublishException

@@ -289,7 +289,7 @@ final class RabbitTest extends RabbitIntegrationTestCase
         $queue = $this->queueName();
         $rabbit->createQueue($queue);
         $rabbit->pushToQueue($queue, 'delivered');
-        self::assertSame(1, $this->messageCount($queue));
+        $this->assertMessageCountEventually(1, $queue);
     }
 
     private function catchPublishException(\Closure $fn): RabbitPublishException

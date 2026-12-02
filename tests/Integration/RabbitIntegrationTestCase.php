@@ -116,6 +116,18 @@ abstract class RabbitIntegrationTestCase extends TestCase
     }
 
     /**
+     * Без publisher confirms публикация не ждет брокера: сообщения появляются в очереди не сразу
+     */
+    protected function assertMessageCountEventually(int $expected, string $queue, float $timeout = 2.0): void
+    {
+        $deadline = microtime(true) + $timeout;
+        while (($count = $this->messageCount($queue)) !== $expected && microtime(true) < $deadline) {
+            usleep(20_000);
+        }
+        self::assertSame($expected, $count);
+    }
+
+    /**
      * Страховка от зависания: если ожидаемые сообщения не пришли, воркер остановится сам
      */
     protected function stopWorkerAfter(Rabbit $rabbit, int $seconds): void

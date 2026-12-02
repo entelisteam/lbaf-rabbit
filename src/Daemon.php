@@ -105,12 +105,15 @@ class Daemon
 
         // SIGTERM (docker stop, systemd, supervisor) и SIGINT (Ctrl+C) завершают демона штатно:
         // текущее сообщение дорабатывается, после чего processQueue/processExchange возвращает управление.
-        // Без ext-pcntl сигналы не перехватываются - процесс убивается сразу, как и раньше
-        if (extension_loaded('pcntl')) {
-            pcntl_async_signals(true);
-            foreach ([SIGTERM, SIGINT] as $signal) {
-                pcntl_signal($signal, fn() => $this->rabbit->stopWorker());
-            }
+        // Без ext-pcntl штатной остановки нет - процесс убивался бы посреди обработки сообщения, поэтому не стартуем.
+        // Код выхода ненулевой: die('...') вышел бы с 0, и супервизор счел бы это нормальным завершением
+        if (!extension_loaded('pcntl')) {
+            echo 'Daemon requires ext-pcntl for graceful shutdown on SIGTERM/SIGINT' . PHP_EOL;
+            die(1);
+        }
+        pcntl_async_signals(true);
+        foreach ([SIGTERM, SIGINT] as $signal) {
+            pcntl_signal($signal, fn() => $this->rabbit->stopWorker());
         }
 
         // Запускаем воркера, используя обертку
