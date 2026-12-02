@@ -14,12 +14,11 @@
   ],
   "require": {
     "php": "~8.2",
+    "ext-pcntl": "*",
+    "ext-sockets": "*",
     "entelisteam/lbaf-exception": "^1.3",
     "php-amqplib/php-amqplib": "^3.7",
     "psr/log": "^2.0 || ^3.0"
-  },
-  "suggest": {
-    "ext-pcntl": "Обязателен для Daemon: без него демон не запустится. Нужен для штатного завершения по SIGTERM/SIGINT с дообработкой текущего сообщения"
   },
   "require-dev": {
     "phpunit/phpunit": "^12.0",
