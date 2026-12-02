@@ -69,9 +69,11 @@ class Rabbit
     private bool $stopWorker = false;
 
     /**
-     * Результат последней публикации от брокера (publisher confirms): nack или возврат недоставленного сообщения
+     * Ответы брокера на текущую публикацию (publisher confirms): id объектов AMQPMessage, подтвержденных (ack)
+     * и отклоненных (nack), и возврат недоставленного сообщения
      */
-    private bool $publishNacked = false;
+    private array $publishAcked = [];
+    private array $publishNacked = [];
     private ?string $publishReturned = null;
 
     function __construct(RabbitConfig $config)
@@ -176,7 +178,28 @@ class Rabbit
      */
     public function pushToQueue(string $queueName, string $data): void
     {
-        $this->_publish('', $queueName, $data, true);
+        $this->_publish('', $queueName, [$data], true);
+    }
+
+    /**
+     * Помещает пачку сообщений в очередь: публикует все и один раз ждет подтверждений брокера -
+     * намного быстрее, чем pushToQueue в цикле. Очередь должна существовать, отсутствие консьюмеров - норма.
+     *
+     * ВАЖНО: пачка не атомарна - брокер подтверждает каждое сообщение отдельно, и уйти может только часть:
+     * очередь с лимитом (x-max-length + x-overflow=reject-publish) отклонила лишние, оборвалось соединение,
+     * у брокера сработал лимит памяти или диска. Неподтвержденные сообщения повторяются; если и после всех
+     * попыток они не ушли - RabbitPublishException, в $failedMessages только они. Остальные приняты брокером:
+     * повторно отправлять нужно только $failedMessages, иначе будут дубли.
+     * После таймаута ожидания подтверждения повтор может сам дать дубль: брокер мог принять сообщение, но ответ не дошел.
+     * Без publisherConfirms ответ брокера не ждем: что дошло - неизвестно, в $failedMessages только не отправленные в сокет.
+     *
+     * @param string $queueName Название очереди
+     * @param list<string> $messages
+     * @throws RabbitPublishException
+     */
+    public function pushManyToQueue(string $queueName, array $messages): void
+    {
+        $this->_publish('', $queueName, $messages, true);
     }
 
     /**
@@ -190,60 +213,106 @@ class Rabbit
      */
     public function pushToExchange(string $exchangeName, string $routingKey, string $data): void
     {
-        $this->_publish($exchangeName, $routingKey, $data, false);
+        $this->_publish($exchangeName, $routingKey, [$data], false);
     }
 
     /**
-     * Публикация с повторами. С publisher confirms ждет ответа брокера:
-     * - ack - успех;
-     * - nack, обрыв соединения, таймаут - повтор (после таймаута возможен дубль: брокер мог принять сообщение);
-     * - возврат недоставленного (mandatory) и канальная ошибка (нет обменника) - исключение сразу, повтор не поможет.
+     * Помещает пачку сообщений с одним ключом маршрутизации в обменник: публикует все и один раз ждет
+     * подтверждений брокера. Обменник должен существовать, отсутствие привязанных очередей - норма.
      *
-     * @param bool $mandatory сообщение должно попасть хотя бы в одну очередь
+     * ВАЖНО: пачка не атомарна, может уйти только часть - подробности в pushManyToQueue.
+     * При RabbitPublishException повторно отправлять нужно только $failedMessages, иначе будут дубли.
+     *
+     * @param string $exchangeName
+     * @param string $routingKey
+     * @param list<string> $messages
      * @throws RabbitPublishException
      */
-    private function _publish(string $exchange, string $routingKey, string $data, bool $mandatory): void
+    public function pushManyToExchange(string $exchangeName, string $routingKey, array $messages): void
+    {
+        $this->_publish($exchangeName, $routingKey, $messages, false);
+    }
+
+    /**
+     * Публикация пачки с повторами неподтвержденных сообщений. С publisher confirms ждет ответа брокера:
+     * - ack - сообщение принято;
+     * - nack, обрыв соединения, таймаут - повтор неподтвержденных (после таймаута возможен дубль);
+     * - возврат недоставленного (mandatory) и канальная ошибка (нет обменника) - исключение сразу, повтор не поможет.
+     *
+     * @param list<string> $messages
+     * @param bool $mandatory сообщение должно попасть хотя бы в одну очередь
+     * @throws RabbitPublishException в $failedMessages - не подтвержденные брокером сообщения
+     */
+    private function _publish(string $exchange, string $routingKey, array $messages, bool $mandatory): void
     {
         $confirms = $this->config->publisherConfirms;
+        $total = count($messages);
+        $pending = array_values($messages);
         $error = null;
 
-        for ($i = 0; $i < self::PUSH_TRY_COUNT; $i++) {
+        for ($i = 0; $i < self::PUSH_TRY_COUNT && $pending !== []; $i++) {
+            if ($i > 0) {
+                // 0.5 sec
+                usleep(500000);
+            }
+            // id объекта => [сообщение, текст]; объекты живут до конца попытки, поэтому id не переиспользуются
+            $batch = [];
+            $this->publishAcked = [];
+            $this->publishNacked = [];
+            $this->publishReturned = null;
+
             try {
                 $channel = $this->_getChannel();
-                $this->publishNacked = false;
-                $this->publishReturned = null;
-
-                $channel->basic_publish(
-                    new AMQPMessage($data, ['delivery_mode' => AMQPMessage::DELIVERY_MODE_PERSISTENT]),
-                    $exchange,
-                    $routingKey,
+                foreach ($pending as $data) {
+                    $msg = new AMQPMessage($data, ['delivery_mode' => AMQPMessage::DELIVERY_MODE_PERSISTENT]);
                     // без подтверждений возврат все равно некому дождаться
-                    $mandatory && $confirms
-                );
+                    $channel->basic_publish($msg, $exchange, $routingKey, $mandatory && $confirms);
+                    $batch[spl_object_id($msg)] = [$msg, $data];
+                }
                 if (!$confirms) {
                     return;
                 }
 
                 $channel->wait_for_pending_acks_returns(self::PUBLISH_CONFIRM_TIMEOUT);
                 if ($this->publishReturned !== null) {
-                    throw new RabbitPublishException($exchange, $routingKey, new RuntimeException('Message returned by broker: ' . $this->publishReturned));
+                    // некуда доставить (нет очереди) - повтор не поможет
+                    throw new RabbitPublishException($exchange, $routingKey, new RuntimeException('Message returned by broker: ' . $this->publishReturned), $pending, $total);
                 }
-                if (!$this->publishNacked) {
-                    return;
-                }
-                $error = new RuntimeException('Message nack-ed by broker');
+                $error = $this->publishNacked !== [] ? new RuntimeException(count($this->publishNacked) . ' messages nack-ed by broker') : null;
             } catch (RabbitPublishException $e) {
                 throw $e;
             } catch (AMQPProtocolChannelException $e) {
                 // брокер закрыл канал (например, нет обменника) - повтор не поможет
-                throw new RabbitPublishException($exchange, $routingKey, $e);
+                throw new RabbitPublishException($exchange, $routingKey, $e, $this->_unconfirmed($pending, $batch, $confirms), $total);
             } catch (Exception $e) {
                 $error = $e;
             }
-            // 0.5 sec
-            usleep(500000);
+
+            $pending = $this->_unconfirmed($pending, $batch, $confirms);
         }
-        throw new RabbitPublishException($exchange, $routingKey, $error);
+
+        if ($pending !== []) {
+            throw new RabbitPublishException($exchange, $routingKey, $error, $pending, $total);
+        }
+    }
+
+    /**
+     * Сообщения попытки, которые брокер не подтвердил, и те, что не успели отправить
+     * @param list<string> $pending все сообщения попытки, в порядке отправки
+     * @param array<int, array{AMQPMessage, string}> $batch отправленные в сокет
+     * @return list<string>
+     */
+    private function _unconfirmed(array $pending, array $batch, bool $confirms): array
+    {
+        $result = [];
+        if ($confirms) {
+            foreach ($batch as $id => [, $data]) {
+                if (!isset($this->publishAcked[$id])) {
+                    $result[] = $data;
+                }
+            }
+        }
+        return [...$result, ...array_slice($pending, count($batch))];
     }
 
     /**
@@ -602,8 +671,11 @@ class Rabbit
             }
             if ($this->config->publisherConfirms) {
                 $this->channel->confirm_select();
-                $this->channel->set_nack_handler(function () {
-                    $this->publishNacked = true;
+                $this->channel->set_ack_handler(function (AMQPMessage $msg) {
+                    $this->publishAcked[spl_object_id($msg)] = true;
+                });
+                $this->channel->set_nack_handler(function (AMQPMessage $msg) {
+                    $this->publishNacked[spl_object_id($msg)] = true;
                 });
                 $this->channel->set_return_listener(function (int $replyCode, string $replyText) {
                     $this->publishReturned = "{$replyCode} {$replyText}";
