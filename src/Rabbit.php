@@ -11,10 +11,12 @@ use Exception;
 use PhpAmqpLib\Channel\AMQPChannel;
 use PhpAmqpLib\Connection\AMQPStreamConnection;
 use PhpAmqpLib\Exception\AMQPHeartbeatMissedException;
+use PhpAmqpLib\Exception\AMQPProtocolChannelException;
 use PhpAmqpLib\Exception\AMQPTimeoutException;
 use PhpAmqpLib\Exchange\AMQPExchangeType;
 use PhpAmqpLib\Message\AMQPMessage;
 use PhpAmqpLib\Wire\AMQPTable;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -39,6 +41,11 @@ class Rabbit
     private const PUSH_TRY_COUNT = 10;
 
     /**
+     * Сколько ждать подтверждения брокера на публикацию, секунд
+     */
+    private const PUBLISH_CONFIRM_TIMEOUT = 5;
+
+    /**
      * Таймаут ожидания чтения
      */
     private const CONSUMER_WAIT_TIMEOUT = 300;
@@ -60,6 +67,12 @@ class Rabbit
     private RabbitConfig $config;
 
     private bool $stopWorker = false;
+
+    /**
+     * Результат последней публикации от брокера (publisher confirms): nack или возврат недоставленного сообщения
+     */
+    private bool $publishNacked = false;
+    private ?string $publishReturned = null;
 
     function __construct(RabbitConfig $config)
     {
@@ -153,84 +166,84 @@ class Rabbit
     }
 
     /**
-     * Помещает текстовое сообщение в очередь
+     * Помещает текстовое сообщение в очередь.
+     * Очередь должна существовать: иначе брокер вернет сообщение (mandatory) и будет исключение.
+     * Отсутствие консьюмеров - норма, сообщение дождется их в очереди.
      *
      * @param string $queueName Название очереди
      * @param string $data Сообщение для отправки в очередь
-     * @throws RabbitPublishException не удалось отправить после всех попыток
+     * @throws RabbitPublishException
      */
     public function pushToQueue(string $queueName, string $data): void
     {
-        $error = null;
-
-        $options = [
-            'delivery_mode' => AMQPMessage::DELIVERY_MODE_PERSISTENT,
-        ];
-
-        for ($i = 0; $i < self::PUSH_TRY_COUNT; $i++) {
-            try {
-                $this->_getChannel()->basic_publish(
-                    new AMQPMessage(
-                        $data,
-                        $options
-                    ),
-                    '',  //exchange
-                    $queueName //routing_key
-                /*
-                $mandatory = false,
-                $immediate = false,
-                $ticket = null
-                */
-                );
-                return;
-            } catch (Exception $e) {
-                $error = $e;
-                // 0.5 sec
-                usleep(500000);
-            }
-        }
-        throw new RabbitPublishException('', $queueName, $error);
+        $this->_publish('', $queueName, $data, true);
     }
 
     /**
-     * Помещает текстовое сообщение в обменник
+     * Помещает текстовое сообщение в обменник.
+     * Обменник должен существовать. Если к нему не привязана ни одна подходящая очередь - это норма, сообщение отбрасывается.
      *
      * @param string $exchangeName
      * @param string $routingKey
      * @param string $data
-     * @throws RabbitPublishException не удалось отправить после всех попыток
+     * @throws RabbitPublishException
      */
     public function pushToExchange(string $exchangeName, string $routingKey, string $data): void
     {
-        $error = null;
+        $this->_publish($exchangeName, $routingKey, $data, false);
+    }
 
-        $options = [
-            'delivery_mode' => AMQPMessage::DELIVERY_MODE_PERSISTENT,
-        ];
+    /**
+     * Публикация с повторами. С publisher confirms ждет ответа брокера:
+     * - ack - успех;
+     * - nack, обрыв соединения, таймаут - повтор (после таймаута возможен дубль: брокер мог принять сообщение);
+     * - возврат недоставленного (mandatory) и канальная ошибка (нет обменника) - исключение сразу, повтор не поможет.
+     *
+     * @param bool $mandatory сообщение должно попасть хотя бы в одну очередь
+     * @throws RabbitPublishException
+     */
+    private function _publish(string $exchange, string $routingKey, string $data, bool $mandatory): void
+    {
+        $confirms = $this->config->publisherConfirms;
+        $error = null;
 
         for ($i = 0; $i < self::PUSH_TRY_COUNT; $i++) {
             try {
-                $this->_getChannel()->basic_publish(
-                    new AMQPMessage(
-                        $data,
-                        $options
-                    ),
-                    $exchangeName,  //exchange
-                    $routingKey //routing_key
-                /*
-                $mandatory = false,
-                $immediate = false,
-                $ticket = null
-                */
+                $channel = $this->_getChannel();
+                $this->publishNacked = false;
+                $this->publishReturned = null;
+
+                $channel->basic_publish(
+                    new AMQPMessage($data, ['delivery_mode' => AMQPMessage::DELIVERY_MODE_PERSISTENT]),
+                    $exchange,
+                    $routingKey,
+                    // без подтверждений возврат все равно некому дождаться
+                    $mandatory && $confirms
                 );
-                return;
+                if (!$confirms) {
+                    return;
+                }
+
+                $channel->wait_for_pending_acks_returns(self::PUBLISH_CONFIRM_TIMEOUT);
+                if ($this->publishReturned !== null) {
+                    throw new RabbitPublishException($exchange, $routingKey, new RuntimeException('Message returned by broker: ' . $this->publishReturned));
+                }
+                if (!$this->publishNacked) {
+                    return;
+                }
+                $error = new RuntimeException('Message nack-ed by broker');
+            } catch (RabbitPublishException $e) {
+                throw $e;
+            } catch (AMQPProtocolChannelException $e) {
+                // брокер закрыл канал (например, нет обменника) - повтор не поможет
+                throw new RabbitPublishException($exchange, $routingKey, $e);
             } catch (Exception $e) {
                 $error = $e;
-                // 0.5 sec
-                usleep(500000);
             }
+            // 0.5 sec
+            usleep(500000);
         }
-        throw new RabbitPublishException($exchangeName, $routingKey, $error);
+        throw new RabbitPublishException($exchange, $routingKey, $error);
     }
 
     /**
@@ -586,6 +599,15 @@ class Rabbit
             $this->channel = $this->connection->channel();
             if (empty($this->channel)) {
                 throw new RabbitConnectException($this->config->host, $this->config->port);
+            }
+            if ($this->config->publisherConfirms) {
+                $this->channel->confirm_select();
+                $this->channel->set_nack_handler(function () {
+                    $this->publishNacked = true;
+                });
+                $this->channel->set_return_listener(function (int $replyCode, string $replyText) {
+                    $this->publishReturned = "{$replyCode} {$replyText}";
+                });
             }
         }
 

@@ -67,14 +67,14 @@ abstract class RabbitIntegrationTestCase extends TestCase
         $this->adminChannel = null;
     }
 
-    protected static function config(): RabbitConfig
+    protected static function config(bool $publisherConfirms = true): RabbitConfig
     {
-        return new RabbitConfig(self::env('HOST'), self::env('PORT'), self::env('USER'), self::env('PASSWORD'));
+        return new RabbitConfig(self::env('HOST'), self::env('PORT'), self::env('USER'), self::env('PASSWORD'), publisherConfirms: $publisherConfirms);
     }
 
-    protected function rabbit(): Rabbit
+    protected function rabbit(bool $publisherConfirms = true): Rabbit
     {
-        return new Rabbit(self::config());
+        return new Rabbit(self::config($publisherConfirms));
     }
 
     /**

@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace EntelisTeam\Lbaf\Rabbit\Tests\Integration;
 
 use EntelisTeam\Lbaf\Rabbit\Exception\RabbitDeclareException;
+use EntelisTeam\Lbaf\Rabbit\Exception\RabbitPublishException;
 use EntelisTeam\Lbaf\Rabbit\Rabbit;
 use EntelisTeam\Lbaf\Rabbit\RabbitWorkerOptions;
 use PhpAmqpLib\Channel\AMQPChannel;
 use PhpAmqpLib\Connection\AMQPStreamConnection;
 use PhpAmqpLib\Exception\AMQPHeartbeatMissedException;
 use PhpAmqpLib\Exception\AMQPProtocolChannelException;
+use PhpAmqpLib\Wire\AMQPTable;
 use ReflectionProperty;
 
 final class RabbitTest extends RabbitIntegrationTestCase
@@ -32,23 +34,19 @@ final class RabbitTest extends RabbitIntegrationTestCase
     }
 
     /**
-     * Публикация в несуществующий обменник закрывает канал асинхронно: без publisher confirms
-     * ошибка всплывает на следующей синхронной операции, а после нее канал открывается заново
+     * Публикация в несуществующий обменник: брокер закрывает канал, с подтверждениями ошибка приходит на этом же вызове.
+     * Повторять бесполезно, после ошибки канал открывается заново.
      */
-    public function testChannelIsRecreatedAfterPublishToMissingExchange(): void
+    public function testPushToMissingExchangeThrowsAndChannelIsRecreated(): void
     {
         $rabbit = $this->rabbit();
         $queue = $this->queueName();
         $rabbit->createQueue($queue);
 
         $missing = $this->exchangeName('missing');
-        $rabbit->pushToExchange($missing, 'key', 'lost');
-        try {
-            $rabbit->createQueue($queue);
-            self::fail('Publish error must surface on the next operation');
-        } catch (RabbitDeclareException $e) {
-            self::assertStringContainsString("no exchange '{$missing}'", $e->getMessage());
-        }
+        $e = $this->catchPublishException(fn() => $rabbit->pushToExchange($missing, 'key', 'lost'));
+        self::assertSame($missing, $e->exchange);
+        self::assertStringContainsString('NOT_FOUND', $e->getMessage());
 
         $rabbit->pushToQueue($queue, 'after error');
         self::assertSame(1, $this->messageCount($queue));
@@ -220,5 +218,87 @@ final class RabbitTest extends RabbitIntegrationTestCase
             return $e;
         }
         self::fail('RabbitDeclareException expected');
+    }
+
+    /**
+     * Очереди нет - сообщение некуда доставить, брокер его возвращает (mandatory). Повторять бесполезно.
+     */
+    public function testPushToMissingQueueThrows(): void
+    {
+        $missing = $this->queueName('missing');
+
+        $e = $this->catchPublishException(fn() => $this->rabbit()->pushToQueue($missing, 'lost'));
+        self::assertSame('', $e->exchange);
+        self::assertSame($missing, $e->routingKey);
+        self::assertStringContainsString('NO_ROUTE', $e->getMessage());
+    }
+
+    /**
+     * Очередь есть, но ее никто не читает - норма: сообщение дождется консьюмера (например, по крону)
+     */
+    public function testPushToQueueWithoutConsumersIsOk(): void
+    {
+        $rabbit = $this->rabbit();
+        $queue = $this->queueName();
+        $rabbit->createQueue($queue);
+
+        $rabbit->pushToQueue($queue, 'waits for consumer');
+
+        self::assertSame(1, $this->messageCount($queue));
+    }
+
+    /**
+     * Обменник есть, но к нему не привязана ни одна очередь - норма: получателей может не быть
+     */
+    public function testPushToExchangeWithoutBoundQueuesIsOk(): void
+    {
+        $rabbit = $this->rabbit();
+        $exchange = $this->exchangeName();
+        $rabbit->createExchange($exchange);
+
+        $rabbit->pushToExchange($exchange, 'nobody.listens', 'dropped');
+
+        $this->addToAssertionCount(1);
+    }
+
+    /**
+     * Брокер отказал в приеме (nack): очередь переполнена и отклоняет новые сообщения.
+     * Повторяем, после всех попыток - исключение.
+     */
+    public function testPushNackedByBrokerThrowsAfterRetries(): void
+    {
+        $queue = $this->queueName();
+        $this->admin()->queue_declare($queue, false, true, false, false, false, new AMQPTable([
+            'x-max-length' => 0,
+            'x-overflow' => 'reject-publish',
+        ]));
+
+        $e = $this->catchPublishException(fn() => $this->rabbit()->pushToQueue($queue, 'rejected'));
+        self::assertStringContainsString('nack', $e->getMessage());
+    }
+
+    /**
+     * Без подтверждений публикация не ждет ответа брокера: быстрее, но ошибки маршрутизации не видны
+     */
+    public function testWithoutPublisherConfirmsPushToMissingQueueIsSilent(): void
+    {
+        $rabbit = $this->rabbit(publisherConfirms: false);
+        $rabbit->pushToQueue($this->queueName('missing'), 'lost');
+
+        //канал жив, публикации продолжают работать
+        $queue = $this->queueName();
+        $rabbit->createQueue($queue);
+        $rabbit->pushToQueue($queue, 'delivered');
+        self::assertSame(1, $this->messageCount($queue));
+    }
+
+    private function catchPublishException(\Closure $fn): RabbitPublishException
+    {
+        try {
+            $fn();
+        } catch (RabbitPublishException $e) {
+            return $e;
+        }
+        self::fail('RabbitPublishException expected');
     }
 }
